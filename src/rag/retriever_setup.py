@@ -6,13 +6,29 @@ import os
 
 from langchain_core.documents import Document
 from langchain_core.tools import create_retriever_tool
-from langchain_openai import OpenAIEmbeddings
 # from langchain_qdrant import QdrantVectorStore
 from langchain_community.vectorstores import FAISS
+try:
+    from langchain_ollama import OllamaEmbeddings
+except ImportError:
+    # Backward-compatible fallback for environments without langchain-ollama.
+    from langchain_community.embeddings import OllamaEmbeddings
 
-from src.core.config import settings
 
-embeddings = OpenAIEmbeddings()
+def _env_or_default(name: str, default: str) -> str:
+    """Return a stripped env var value, or default if unset/blank."""
+    value = os.getenv(name)
+    if value is None:
+        return default
+    value = value.strip()
+    return value or default
+
+
+# Ollama defaults can be overridden via env vars.
+embeddings = OllamaEmbeddings(
+    model=_env_or_default("OLLAMA_EMBED_MODEL", "nomic-embed-text:v1.5"),
+    base_url=_env_or_default("OLLAMA_BASE_URL", "http://localhost:11434")
+)
 
 # Global variable to store the FAISS vectorstore instance
 # This ensures get_retriever() can access documents stored by retriever_chain()

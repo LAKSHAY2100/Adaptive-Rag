@@ -20,6 +20,24 @@ from src.tools.graph_tools import routing_tool, doc_tool
 config = Config()
 
 
+def _coerce_route(value: str) -> str:
+    """Normalize free-text route output to supported route labels."""
+    text = (value or "").strip().lower()
+    if "index" in text:
+        return "index"
+    if "search" in text or "web" in text:
+        return "search"
+    return "general"
+
+
+def _coerce_grade(value: str) -> str:
+    """Normalize free-text grade output to yes/no."""
+    text = (value or "").strip().lower()
+    if text.startswith("y") or "yes" in text:
+        return "yes"
+    return "no"
+
+
 # Node implementations
 def query_classifier(state: State):
     """
@@ -37,17 +55,28 @@ def query_classifier(state: State):
     print("docs received from Qdrant")
     print(context)
 
-    llm_with_structured_output = llm.with_structured_output(RouteIdentifier)
     classify_prompt = PromptTemplate(
         template=config.prompt("classify_prompt"),
         input_variables=["question", "context"]
     )
-    chain = classify_prompt | llm_with_structured_output
-    result = chain.invoke({"question": question, "context": context})
-    print("result received is in query classifier")
-    print(result.route)
 
-    return {"messages": state["messages"], "route": result.route, "latest_query": question}
+    try:
+        llm_with_structured_output = llm.with_structured_output(
+            RouteIdentifier,
+            method="json_mode",
+        )
+        chain = classify_prompt | llm_with_structured_output
+        result = chain.invoke({"question": question, "context": context})
+        route = _coerce_route(result.route)
+    except Exception as e:
+        print(f"Structured route parsing failed, falling back to text parse: {e}")
+        raw = (classify_prompt | llm).invoke({"question": question, "context": context})
+        route = _coerce_route(getattr(raw, "content", "general"))
+
+    print("result received is in query classifier")
+    print(route)
+
+    return {"messages": state["messages"], "route": route, "latest_query": question}
 
 
 def general_llm(state: State):
@@ -116,13 +145,18 @@ def grade(state: State):
     context = state["messages"][-1].content
     question = state["latest_query"]
 
-    llm_with_grade = llm.with_structured_output(Grade)
+    try:
+        llm_with_grade = llm.with_structured_output(Grade, method="json_mode")
+        chain_graded = grading_prompt | llm_with_grade
+        result = chain_graded.invoke({"question": question, "context": context})
+        binary_score = _coerce_grade(result.binary_score)
+    except Exception as e:
+        print(f"Structured grading failed, falling back to text parse: {e}")
+        raw = (grading_prompt | llm).invoke({"question": question, "context": context})
+        binary_score = _coerce_grade(getattr(raw, "content", "no"))
 
-    chain_graded = grading_prompt | llm_with_grade
-    result = chain_graded.invoke({"question": question, "context": context})
-
-    print(result)
-    return {"messages": state["messages"], "binary_score": result.binary_score}
+    print(binary_score)
+    return {"messages": state["messages"], "binary_score": binary_score}
 
 
 def rewrite_query(state: State):
